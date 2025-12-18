@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>リアルタイムグラフ</title>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        h1 {
+            text-align: center;
+            margin-bottom: 20px;
+            color: #00d9ff;
+        }
+        .controls {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 12px 24px;
+            font-size: 14px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-weight: bold;
+        }
+        button:hover {
+            transform: translateY(-2px);
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+        .btn-sample {
+            background: #4CAF50;
+            color: white;
+        }
+        .btn-sample:hover:not(:disabled) {
+            background: #45a049;
+        }
+        .btn-udp {
+            background: #2196F3;
+            color: white;
+        }
+        .btn-udp:hover:not(:disabled) {
+            background: #1976D2;
+        }
+        .btn-stop {
+            background: #f44336;
+            color: white;
+        }
+        .btn-stop:hover:not(:disabled) {
+            background: #d32f2f;
+        }
+        .btn-clear {
+            background: #ff9800;
+            color: white;
+        }
+        .btn-clear:hover:not(:disabled) {
+            background: #f57c00;
+        }
+        .status {
+            text-align: center;
+            margin-bottom: 20px;
+            padding: 10px;
+            border-radius: 6px;
+            background: #16213e;
+        }
+        .status-indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+        .status-on {
+            background: #4CAF50;
+            box-shadow: 0 0 10px #4CAF50;
+        }
+        .status-off {
+            background: #666;
+        }
+        .chart-container {
+            background: #16213e;
+            border-radius: 10px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+        .stat-card {
+            background: #16213e;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+        .stat-label {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 5px;
+        }
+        .stat-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #00d9ff;
+        }
+        .settings {
+            display: flex;
+            gap: 20px;
+            justify-content: center;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+        .setting-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .setting-item label {
+            font-size: 14px;
+            color: #aaa;
+        }
+        .setting-item input[type="number"] {
+            width: 80px;
+            padding: 6px 10px;
+            border: 1px solid #444;
+            border-radius: 4px;
+            background: #1a1a2e;
+            color: #fff;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>リアルタイムグラフ</h1>
+
+        <div class="status">
+            <span class="status-indicator" id="statusIndicator"></span>
+            <span id="statusText">停止中</span>
+        </div>
+
+        <div class="controls">
+            <button class="btn-sample" id="btnSample" onclick="startSample()">サンプルデータ開始</button>
+            <button class="btn-udp" id="btnUdp" onclick="startUdp()">UDP受信開始</button>
+            <button class="btn-stop" id="btnStop" onclick="stopAll()" disabled>停止</button>
+            <button class="btn-clear" onclick="clearChart()">グラフクリア</button>
+        </div>
+
+        <div class="settings">
+            <div class="setting-item">
+                <label>表示データ数:</label>
+                <input type="number" id="maxPoints" value="100" min="10" max="1000" onchange="updateMaxPoints()">
+            </div>
+        </div>
+
+        <div class="stats">
+            <div class="stat-card">
+                <div class="stat-label">受信回数</div>
+                <div class="stat-value" id="receiveCount">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">最新値 (平均)</div>
+                <div class="stat-value" id="avgValue">-</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">最小値</div>
+                <div class="stat-value" id="minValue">-</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">最大値</div>
+                <div class="stat-value" id="maxValue">-</div>
+            </div>
+        </div>
+
+        <div class="chart-container">
+            <canvas id="chart"></canvas>
+        </div>
+    </div>
+
+    <script>
+        // Socket.IO接続
+        const socket = io();
+
+        // グラフ設定
+        let maxPoints = 100;
+        let receiveCount = 0;
+
+        // グラフ初期化
+        const ctx = document.getElementById('chart').getContext('2d');
+        const chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [{
+                    label: 'データ (64チャンネル平均)',
+                    data: [],
+                    borderColor: '#00d9ff',
+                    backgroundColor: 'rgba(0, 217, 255, 0.1)',
+                    borderWidth: 2,
+                    fill: true,
+                    tension: 0.3,
+                    pointRadius: 0
+                }, {
+                    label: '最小値',
+                    data: [],
+                    borderColor: '#4CAF50',
+                    borderWidth: 1,
+                    fill: false,
+                    tension: 0.3,
+                    pointRadius: 0
+                }, {
+                    label: '最大値',
+                    data: [],
+                    borderColor: '#f44336',
+                    borderWidth: 1,
+                    fill: false,
+                    tension: 0.3,
+                    pointRadius: 0
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: {
+                    duration: 0
+                },
+                scales: {
+                    x: {
+                        display: true,
+                        grid: {
+                            color: 'rgba(255, 255, 255, 0.1)'
+                        },
+                        ticks: {
+                            color: '#888',
+                            maxTicksLimit: 10
+                        }
+                    },
+                    y: {
+                        display: true,
+                        grid: {
+                            color: 'rgba(255, 255, 255, 0.1)'
+                        },
+                        ticks: {
+                            color: '#888'
+                        }
+                    }
+                },
+                plugins: {
+                    legend: {
+                        labels: {
+                            color: '#888'
+                        }
+                    }
+                }
+            }
+        });
+
+        // グラフコンテナの高さ設定
+        document.querySelector('.chart-container').style.height = '400px';
+
+        // データ受信
+        socket.on('data', function(data) {
+            receiveCount++;
+            document.getElementById('receiveCount').textContent = receiveCount;
+
+            const values = data.values;
+            const timestamp = new Date(data.timestamp);
+            const timeStr = timestamp.toLocaleTimeString('ja-JP', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                fractionalSecondDigits: 1
+            });
+
+            // 統計計算
+            const avg = values.reduce((a, b) => a + b, 0) / values.length;
+            const min = Math.min(...values);
+            const max = Math.max(...values);
+
+            // 統計表示更新
+            document.getElementById('avgValue').textContent = avg.toFixed(2);
+            document.getElementById('minValue').textContent = min.toFixed(2);
+            document.getElementById('maxValue').textContent = max.toFixed(2);
+
+            // グラフ更新
+            chart.data.labels.push(timeStr);
+            chart.data.datasets[0].data.push(avg);
+            chart.data.datasets[1].data.push(min);
+            chart.data.datasets[2].data.push(max);
+
+            // データ数制限
+            while (chart.data.labels.length > maxPoints) {
+                chart.data.labels.shift();
+                chart.data.datasets.forEach(ds => ds.data.shift());
+            }
+
+            chart.update('none');
+        });
+
+        // 状態更新
+        socket.on('status', function(status) {
+            updateStatus(status.udp || status.sample);
+
+            document.getElementById('btnSample').disabled = status.sample;
+            document.getElementById('btnUdp').disabled = status.udp;
+            document.getElementById('btnStop').disabled = !status.udp && !status.sample;
+
+            if (status.sample) {
+                document.getElementById('statusText').textContent = 'サンプルデータ生成中';
+            } else if (status.udp) {
+                document.getElementById('statusText').textContent = 'UDP受信中';
+            } else {
+                document.getElementById('statusText').textContent = '停止中';
+            }
+        });
+
+        // 接続状態
+        socket.on('connect', function() {
+            console.log('サーバーに接続しました');
+        });
+
+        socket.on('disconnect', function() {
+            updateStatus(false);
+            document.getElementById('statusText').textContent = '切断されました';
+        });
+
+        // UI関数
+        function updateStatus(active) {
+            const indicator = document.getElementById('statusIndicator');
+            indicator.className = 'status-indicator ' + (active ? 'status-on' : 'status-off');
+        }
+
+        function startSample() {
+            socket.emit('start_sample');
+        }
+
+        function startUdp() {
+            socket.emit('start_udp');
+        }
+
+        function stopAll() {
+            socket.emit('stop_sample');
+            socket.emit('stop_udp');
+        }
+
+        function clearChart() {
+            chart.data.labels = [];
+            chart.data.datasets.forEach(ds => ds.data = []);
+            chart.update();
+            receiveCount = 0;
+            document.getElementById('receiveCount').textContent = '0';
+            document.getElementById('avgValue').textContent = '-';
+            document.getElementById('minValue').textContent = '-';
+            document.getElementById('maxValue').textContent = '-';
+        }
+
+        function updateMaxPoints() {
+            maxPoints = parseInt(document.getElementById('maxPoints').value) || 100;
+        }
+
+        // 初期状態
+        updateStatus(false);
+    </script>
+</body>
+</html>
