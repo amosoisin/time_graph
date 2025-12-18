@@ -4,6 +4,21 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>リアルタイムグラフ</title>
+    <!--
+    =========================================================================
+    Socket.IO クライアントライブラリ（CDN版）
+    =========================================================================
+    Socket.IO クライアントは、サーバーとのリアルタイム双方向通信を実現する。
+
+    バージョン選択:
+      - 4.x系: 最新の安定版（Engine.IO v4対応）
+      - サーバー側のpython-socketioバージョンと互換性を確認すること
+
+    代替のインストール方法:
+      - npm: npm install socket.io-client
+      - import: import { io } from "socket.io-client";
+    =========================================================================
+    -->
     <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
@@ -145,13 +160,19 @@
             font-size: 14px;
             color: #aaa;
         }
-        .setting-item input[type="number"] {
-            width: 80px;
+        .setting-item input[type="number"],
+        .setting-item select {
             padding: 6px 10px;
             border: 1px solid #444;
             border-radius: 4px;
             background: #1a1a2e;
             color: #fff;
+        }
+        .setting-item input[type="number"] {
+            width: 80px;
+        }
+        .setting-item select {
+            min-width: 180px;
         }
     </style>
 </head>
@@ -172,6 +193,13 @@
         </div>
 
         <div class="settings">
+            <div class="setting-item">
+                <label>表示モード:</label>
+                <select id="displayMode" onchange="changeDisplayMode()">
+                    <option value="stats">統計値（平均・最小・最大）</option>
+                    <option value="all">全チャンネル（64系列）</option>
+                </select>
+            </div>
             <div class="setting-item">
                 <label>表示データ数:</label>
                 <input type="number" id="maxPoints" value="100" min="10" max="1000" onchange="updateMaxPoints()">
@@ -203,12 +231,101 @@
     </div>
 
     <script>
-        // Socket.IO接続
+        // =====================================================================
+        // Socket.IO クライアント - 初期化と接続
+        // =====================================================================
+        // io() 関数でサーバーへの接続を確立する
+        //
+        // 構文: io(url, options)
+        //
+        // 引数:
+        //   url (省略可): 接続先URL
+        //     - 省略時: 現在のページと同じホストに接続（推奨）
+        //     - 明示的: io('http://localhost:8080')
+        //     - 名前空間付き: io('/admin') または io('http://localhost:8080/admin')
+        //
+        //   options (省略可): 接続オプション
+        //     - transports: ['websocket', 'polling'] - 使用するトランスポート
+        //     - autoConnect: true/false - 自動接続するか
+        //     - reconnection: true/false - 自動再接続するか
+        //     - reconnectionAttempts: 再接続試行回数
+        //     - reconnectionDelay: 再接続間隔（ミリ秒）
+        //     - timeout: 接続タイムアウト（ミリ秒）
+        //     - auth: { token: '...' } - 認証情報
+        //     - query: { key: 'value' } - クエリパラメータ
+        //
+        // 戻り値: Socket インスタンス
+        //
+        // 接続の流れ:
+        //   1. まずHTTP long-pollingで接続を試みる
+        //   2. 成功したらWebSocketにアップグレード
+        //   3. WebSocketが使えない場合はpollingを継続
+        // =====================================================================
         const socket = io();
 
         // グラフ設定
         let maxPoints = 100;
         let receiveCount = 0;
+        let displayMode = 'stats'; // 'stats' or 'all'
+        const DATA_SIZE = 64;
+
+        // カラーパレット生成（64色）
+        function generateColors(count) {
+            const colors = [];
+            for (let i = 0; i < count; i++) {
+                const hue = (i * 360 / count) % 360;
+                colors.push(`hsl(${hue}, 70%, 50%)`);
+            }
+            return colors;
+        }
+        const channelColors = generateColors(DATA_SIZE);
+
+        // 統計表示用データセット
+        function createStatsDatasets() {
+            return [{
+                label: '平均値',
+                data: [],
+                borderColor: '#00d9ff',
+                backgroundColor: 'rgba(0, 217, 255, 0.1)',
+                borderWidth: 2,
+                fill: true,
+                tension: 0.3,
+                pointRadius: 0
+            }, {
+                label: '最小値',
+                data: [],
+                borderColor: '#4CAF50',
+                borderWidth: 1,
+                fill: false,
+                tension: 0.3,
+                pointRadius: 0
+            }, {
+                label: '最大値',
+                data: [],
+                borderColor: '#f44336',
+                borderWidth: 1,
+                fill: false,
+                tension: 0.3,
+                pointRadius: 0
+            }]
+        }
+
+        // 全チャンネル表示用データセット
+        function createAllChannelsDatasets() {
+            const datasets = [];
+            for (let i = 0; i < DATA_SIZE; i++) {
+                datasets.push({
+                    label: `CH${i + 1}`,
+                    data: [],
+                    borderColor: channelColors[i],
+                    borderWidth: 1,
+                    fill: false,
+                    tension: 0.3,
+                    pointRadius: 0
+                });
+            }
+            return datasets;
+        }
 
         // グラフ初期化
         const ctx = document.getElementById('chart').getContext('2d');
@@ -216,32 +333,7 @@
             type: 'line',
             data: {
                 labels: [],
-                datasets: [{
-                    label: 'データ (64チャンネル平均)',
-                    data: [],
-                    borderColor: '#00d9ff',
-                    backgroundColor: 'rgba(0, 217, 255, 0.1)',
-                    borderWidth: 2,
-                    fill: true,
-                    tension: 0.3,
-                    pointRadius: 0
-                }, {
-                    label: '最小値',
-                    data: [],
-                    borderColor: '#4CAF50',
-                    borderWidth: 1,
-                    fill: false,
-                    tension: 0.3,
-                    pointRadius: 0
-                }, {
-                    label: '最大値',
-                    data: [],
-                    borderColor: '#f44336',
-                    borderWidth: 1,
-                    fill: false,
-                    tension: 0.3,
-                    pointRadius: 0
-                }]
+                datasets: createStatsDatasets()
             },
             options: {
                 responsive: true,
@@ -272,6 +364,7 @@
                 },
                 plugins: {
                     legend: {
+                        display: true,
                         labels: {
                             color: '#888'
                         }
@@ -283,7 +376,33 @@
         // グラフコンテナの高さ設定
         document.querySelector('.chart-container').style.height = '400px';
 
-        // データ受信
+        // =====================================================================
+        // socket.on() - サーバーからのイベントを受信
+        // =====================================================================
+        // 構文: socket.on(eventName, callback)
+        //
+        // 引数:
+        //   eventName: 受信するイベント名（サーバーの emit で指定した名前）
+        //   callback: イベント受信時に呼ばれる関数
+        //             - 引数でサーバーから送信されたデータを受け取る
+        //             - 複数の引数を受け取ることも可能
+        //
+        // 組み込みイベント:
+        //   'connect': サーバーに接続成功したとき
+        //   'disconnect': サーバーから切断されたとき
+        //   'connect_error': 接続エラーが発生したとき
+        //   'reconnect': 再接続に成功したとき
+        //   'reconnect_attempt': 再接続を試みるとき
+        //   'reconnect_error': 再接続に失敗したとき
+        //   'reconnect_failed': 再接続の試行回数を超えたとき
+        //
+        // カスタムイベント（このアプリで使用）:
+        //   'data': サーバーからのセンサーデータ
+        //   'status': サーバーの状態変更通知
+        // =====================================================================
+
+        // 'data' イベント: サーバーから送信されるセンサーデータを受信
+        // データ形式: { values: number[], timestamp: number }
         socket.on('data', function(data) {
             receiveCount++;
             document.getElementById('receiveCount').textContent = receiveCount;
@@ -309,9 +428,17 @@
 
             // グラフ更新
             chart.data.labels.push(timeStr);
-            chart.data.datasets[0].data.push(avg);
-            chart.data.datasets[1].data.push(min);
-            chart.data.datasets[2].data.push(max);
+
+            if (displayMode === 'stats') {
+                chart.data.datasets[0].data.push(avg);
+                chart.data.datasets[1].data.push(min);
+                chart.data.datasets[2].data.push(max);
+            } else {
+                // 全チャンネル表示
+                for (let i = 0; i < values.length && i < chart.data.datasets.length; i++) {
+                    chart.data.datasets[i].data.push(values[i]);
+                }
+            }
 
             // データ数制限
             while (chart.data.labels.length > maxPoints) {
@@ -322,7 +449,8 @@
             chart.update('none');
         });
 
-        // 状態更新
+        // 'status' イベント: サーバーの状態変更を受信
+        // データ形式: { udp: boolean, sample: boolean }
         socket.on('status', function(status) {
             updateStatus(status.udp || status.sample);
 
@@ -339,14 +467,31 @@
             }
         });
 
-        // 接続状態
+        // =====================================================================
+        // 組み込みイベント: 接続状態の監視
+        // =====================================================================
+
+        // 'connect' イベント: サーバーへの接続が確立されたとき
+        // - ページ読み込み時の初回接続
+        // - 再接続成功時
+        // どちらの場合も呼ばれる
         socket.on('connect', function() {
             console.log('サーバーに接続しました');
+            // socket.id でセッションIDを取得可能
+            // console.log('Session ID:', socket.id);
         });
 
-        socket.on('disconnect', function() {
+        // 'disconnect' イベント: サーバーから切断されたとき
+        // 引数で切断理由を受け取れる:
+        //   'io server disconnect': サーバー側が切断
+        //   'io client disconnect': クライアント側が切断（socket.disconnect()）
+        //   'ping timeout': タイムアウト
+        //   'transport close': 接続が閉じられた
+        //   'transport error': トランスポートエラー
+        socket.on('disconnect', function(reason) {
             updateStatus(false);
             document.getElementById('statusText').textContent = '切断されました';
+            // console.log('切断理由:', reason);
         });
 
         // UI関数
@@ -355,15 +500,40 @@
             indicator.className = 'status-indicator ' + (active ? 'status-on' : 'status-off');
         }
 
+        // =====================================================================
+        // socket.emit() - サーバーへイベントを送信
+        // =====================================================================
+        // 構文: socket.emit(eventName, data, callback)
+        //
+        // 引数:
+        //   eventName: イベント名（サーバーの @socketio.on(eventName) で受信）
+        //   data (省略可): 送信するデータ（オブジェクト、配列、文字列など）
+        //   callback (省略可): サーバーからの応答を受け取るコールバック
+        //
+        // 使用例:
+        //   socket.emit('message', 'hello');
+        //   socket.emit('data', { x: 1, y: 2 });
+        //   socket.emit('request', data, (response) => { console.log(response); });
+        //
+        // 注意:
+        //   - データは自動的にJSONシリアライズされる
+        //   - バイナリデータ（ArrayBuffer, Blob）も送信可能
+        //   - コールバックを使うと、サーバーからの返答を受け取れる（ACK機能）
+        // =====================================================================
+
         function startSample() {
+            // サーバーに 'start_sample' イベントを送信
+            // サーバー側の @socketio.on('start_sample') ハンドラが呼ばれる
             socket.emit('start_sample');
         }
 
         function startUdp() {
+            // サーバーに 'start_udp' イベントを送信
             socket.emit('start_udp');
         }
 
         function stopAll() {
+            // 複数のイベントを連続送信可能
             socket.emit('stop_sample');
             socket.emit('stop_udp');
         }
@@ -381,6 +551,22 @@
 
         function updateMaxPoints() {
             maxPoints = parseInt(document.getElementById('maxPoints').value) || 100;
+        }
+
+        function changeDisplayMode() {
+            displayMode = document.getElementById('displayMode').value;
+
+            // グラフをクリアして新しいデータセットに切り替え
+            chart.data.labels = [];
+            if (displayMode === 'stats') {
+                chart.data.datasets = createStatsDatasets();
+                chart.options.plugins.legend.display = true;
+            } else {
+                chart.data.datasets = createAllChannelsDatasets();
+                // 64系列の凡例は非表示（多すぎるため）
+                chart.options.plugins.legend.display = false;
+            }
+            chart.update();
         }
 
         // 初期状態
